@@ -1,0 +1,11 @@
+node_modules/
+.wrangler/
+.dev.vars
+.dev.vars.*
+.env
+.env.*
+!.env.example
+*.tsbuildinfo
+npm-debug.*
+.DS_Store
+Thumbs.db

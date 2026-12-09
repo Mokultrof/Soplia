@@ -1,0 +1,21 @@
+name = "soplia-servidor"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+compatibility_flags = ["nodejs_compat"]
+
+[vars]
+# Qué IA usar: "gemini" (gratis, con límite diario) o "claude" (de pago)
+PROVEEDOR = "gemini"
+
+# --- Gemini ---
+# gemini-3.5-flash-lite = el más rápido y con más uso gratis
+# gemini-3.8-flash      = más inteligente, pero el plan gratis permite muy pocas preguntas al día
+GEMINI_MODEL = "gemini-3.5-flash-lite"
+# MINIMAL = lo más rápido; LOW / MEDIUM / HIGH = piensa más (más lento, a veces más preciso)
+GEMINI_THINKING = "LOW"
+
+# --- Claude ---
+# claude-opus-5-5 = más preciso (~1 centavo por pregunta)
+# claude-haiku-5-5 = más rápido y ~30 veces más barato
+CLAUDE_MODEL = "claude-opus-5-5"
+CLAUDE_EFFORT = "low"

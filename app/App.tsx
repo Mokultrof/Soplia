@@ -1,0 +1,245 @@
+import { useEffect, useRef, useState } from "react";
+import { Pressable, StatusBar, StyleSheet, Text, Vibration, View } from "react-native";
+import { CameraView, useCameraPermissions } from "expo-camera";
+import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
+import { File } from "expo-file-system";
+import { useKeepAwake } from "expo-keep-awake";
+import { diferencia, huella } from "./src/huella";
+import {
+  APP_TOKEN,
+  MOSTRAR_DIAGNOSTICO,
+  PAUSA_MS,
+  REPETIR_MS,
+  SERVIDOR_URL,
+  TAMANO_HUELLA,
+  UMBRAL_NUEVA,
+  UMBRAL_QUIETO,
+} from "./src/config";
+
+const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
+const fmt = (n: number) => (Number.isFinite(n) ? n.toFixed(2) : "—");
+const mensaje = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 80);
+
+function borrar(uri?: string) {
+  if (!uri) return;
+  try {
+    new File(uri).delete();
+  } catch {
+    // si no se pudo borrar, no pasa nada
+  }
+}
+
+// Redimensiona una foto y la devuelve en base64 (JPEG).
+async function reducir(uri: string, ancho: number, alto: number | undefined, calidad: number) {
+  const ctx = ImageManipulator.manipulate(uri);
+  ctx.resize(alto ? { width: ancho, height: alto } : { width: ancho, height: null });
+  const img = await ctx.renderAsync();
+  const r = await img.saveAsync({ format: SaveFormat.JPEG, compress: calidad, base64: true });
+  borrar(r.uri);
+  return r.base64 ?? "";
+}
+
+type Resultado = { numero?: string; pregunta?: string; respuesta?: string; ms?: number; error?: string; aviso?: string };
+
+async function preguntarALaIA(imagen: string): Promise<Resultado> {
+  if (!SERVIDOR_URL || !APP_TOKEN) {
+    return { error: "Falta configurar app/.env (SERVIDOR_URL y APP_TOKEN)" };
+  }
+  const control = new AbortController();
+  const t = setTimeout(() => control.abort(), 30_000);
+  try {
+    const r = await fetch(SERVIDOR_URL, {
+      method: "POST",
+      headers: { "content-type": "application/json", "x-app-token": APP_TOKEN },
+      body: JSON.stringify({ imagen }),
+      signal: control.signal,
+    });
+    const texto = await r.text();
+    try {
+      return JSON.parse(texto) as Resultado;
+    } catch {
+      return { error: `Respuesta rara del servidor (${r.status})` };
+    }
+  } catch (e) {
+    return { error: `Sin conexión con el servidor: ${mensaje(e)}` };
+  } finally {
+    clearTimeout(t);
+  }
+}
+
+export default function App() {
+  useKeepAwake(); // que la pantalla no se apague
+  const [permiso, pedirPermiso] = useCameraPermissions();
+  const camara = useRef<CameraView>(null);
+  const [lista, setLista] = useState(false);
+  const [activo, setActivo] = useState(true);
+  const [respuesta, setRespuesta] = useState("");
+  const [cual, setCual] = useState(""); // qué pregunta se respondió
+  const [estado, setEstado] = useState("Apunta a una pregunta");
+  const [tiempo, setTiempo] = useState<number | null>(null);
+  const [diag, setDiag] = useState("");
+
+  const ultimaEnviada = useRef<Float32Array | null>(null);
+  const ultimoEnvio = useRef(0);
+  const ultimaClave = useRef("");
+  const forzar = useRef(false);
+
+  useEffect(() => {
+    if (!lista || !activo) return;
+    let vivo = true;
+    let anterior: Float32Array | null = null;
+
+    (async () => {
+      while (vivo) {
+        let fotoUri: string | undefined;
+        try {
+          let foto;
+          try {
+            foto = await camara.current?.takePictureAsync({ quality: 0.6, shutterSound: false });
+          } catch (e) {
+            throw new Error(`cámara: ${mensaje(e)}`);
+          }
+          fotoUri = foto?.uri;
+          if (!fotoUri || !vivo) {
+            await dormir(500);
+            continue;
+          }
+
+          const h = huella(await reducir(fotoUri, TAMANO_HUELLA, TAMANO_HUELLA, 0.8));
+          const dQuieto = diferencia(h, anterior);
+          const dCambio = diferencia(h, ultimaEnviada.current);
+          anterior = h;
+
+          const quieta = dQuieto < UMBRAL_QUIETO;
+          const nueva = dCambio > UMBRAL_NUEVA;
+          const toca = Date.now() - ultimoEnvio.current > REPETIR_MS;
+          if (MOSTRAR_DIAGNOSTICO) setDiag(`quieto ${fmt(dQuieto)} · cambio ${fmt(dCambio)}`);
+
+          if (forzar.current || (quieta && (nueva || toca))) {
+            forzar.current = false;
+            ultimaEnviada.current = h;
+            ultimoEnvio.current = Date.now();
+            setEstado("Analizando…");
+            const inicio = Date.now();
+            const r = await preguntarALaIA(await reducir(fotoUri, 1280, undefined, 0.7));
+            if (!vivo) break;
+            ultimoEnvio.current = Date.now();
+
+            if (r.error) {
+              setEstado(r.error);
+            } else if (!r.respuesta) {
+              setEstado(r.aviso ?? "No veo ninguna pregunta");
+            } else {
+              setTiempo(Date.now() - inicio);
+              const clave = `${r.pregunta}|${r.respuesta}`;
+              if (clave !== ultimaClave.current) {
+                ultimaClave.current = clave;
+                setRespuesta(r.respuesta);
+                setCual([r.numero ? `Pregunta ${r.numero}` : "", r.pregunta ?? ""].filter(Boolean).join(" · "));
+                Vibration.vibrate(60);
+                setEstado("Nueva respuesta");
+              } else {
+                setEstado("Misma pregunta");
+              }
+            }
+          } else if (!quieta) {
+            setEstado((s) => (s === "Analizando…" ? s : "Mantén la cámara quieta…"));
+          }
+        } catch (e) {
+          setEstado(`Error: ${mensaje(e)}`);
+          await dormir(1000);
+        } finally {
+          borrar(fotoUri);
+        }
+        await dormir(PAUSA_MS);
+      }
+    })();
+
+    return () => {
+      vivo = false;
+    };
+  }, [lista, activo]);
+
+  if (!permiso) return <View style={estilos.fondo} />;
+
+  if (!permiso.granted) {
+    return (
+      <View style={[estilos.fondo, estilos.centro]}>
+        <Text style={estilos.texto}>Soplia necesita la cámara para leer las preguntas.</Text>
+        <Pressable style={estilos.boton} onPress={pedirPermiso}>
+          <Text style={estilos.botonTexto}>Dar permiso</Text>
+        </Pressable>
+      </View>
+    );
+  }
+
+  return (
+    <View style={estilos.fondo}>
+      <StatusBar hidden />
+      <CameraView
+        ref={camara}
+        style={StyleSheet.absoluteFill}
+        facing="back"
+        autofocus="on"
+        animateShutter={false}
+        onCameraReady={() => setLista(true)}
+      />
+
+      {/* Tocar la pantalla fuerza un análisis inmediato */}
+      <Pressable
+        style={StyleSheet.absoluteFill}
+        onPress={() => {
+          forzar.current = true;
+          setEstado("Analizando…");
+        }}
+      />
+
+      <View style={estilos.panel}>
+        {respuesta ? (
+          <Text style={estilos.respuesta} numberOfLines={2} adjustsFontSizeToFit>
+            {respuesta}
+          </Text>
+        ) : (
+          <Text style={estilos.ayuda}>Apunta a una pregunta o toca la pantalla</Text>
+        )}
+        {respuesta && cual ? (
+          <Text style={estilos.cual} numberOfLines={1}>
+            {cual}
+          </Text>
+        ) : null}
+        <Text style={estilos.estado}>
+          {activo ? estado : "En pausa"}
+          {tiempo != null && activo ? `  ·  ${(tiempo / 1000).toFixed(1)} s` : ""}
+        </Text>
+        {MOSTRAR_DIAGNOSTICO && activo && diag ? <Text style={estilos.diag}>{diag}</Text> : null}
+        <Pressable style={estilos.boton} onPress={() => setActivo((a) => !a)}>
+          <Text style={estilos.botonTexto}>{activo ? "Pausar" : "Reanudar"}</Text>
+        </Pressable>
+      </View>
+    </View>
+  );
+}
+
+const estilos = StyleSheet.create({
+  fondo: { flex: 1, backgroundColor: "#000" },
+  centro: { alignItems: "center", justifyContent: "center", padding: 24, gap: 16 },
+  texto: { color: "#fff", fontSize: 18, textAlign: "center" },
+  panel: {
+    position: "absolute",
+    left: 16,
+    right: 16,
+    bottom: 32,
+    padding: 16,
+    borderRadius: 20,
+    backgroundColor: "rgba(0,0,0,0.75)",
+    alignItems: "center",
+    gap: 8,
+  },
+  respuesta: { color: "#4ade80", fontSize: 96, fontWeight: "800", textAlign: "center" },
+  ayuda: { color: "#fff", fontSize: 18, textAlign: "center", paddingVertical: 12 },
+  cual: { color: "#fff", fontSize: 15, fontWeight: "600", textAlign: "center" },
+  estado: { color: "#d4d4d4", fontSize: 14, textAlign: "center" },
+  diag: { color: "#a3a3a3", fontSize: 12, fontFamily: "monospace" },
+  boton: { backgroundColor: "#fff", paddingVertical: 10, paddingHorizontal: 24, borderRadius: 999 },
+  botonTexto: { color: "#000", fontWeight: "700", fontSize: 16 },
+});

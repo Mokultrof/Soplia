@@ -1,0 +1,43 @@
+# Dependencias
+node_modules/
+
+# Variables de entorno y secretos locales
+.env
+.env.*
+!.env.example
+.dev.vars
+.dev.vars.*
+
+# Certificados y claves privadas
+*.pem
+*.key
+*.jks
+*.p8
+*.p12
+*.mobileprovision
+
+# Cloudflare Wrangler
+.wrangler/
+
+# Expo / React Native
+.expo/
+dist/
+web-build/
+expo-env.d.ts
+.metro-health-check*
+.kotlin/
+*.orig.*
+/app/ios/
+/app/android/
+
+# TypeScript / logs
+*.tsbuildinfo
+npm-debug.*
+yarn-debug.*
+yarn-error.*
+pnpm-debug.*
+
+# Herramientas locales y sistema operativo
+.claude/
+.DS_Store
+Thumbs.db
