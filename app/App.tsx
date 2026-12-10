@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Pressable, StatusBar, StyleSheet, Text, Vibration, View } from "react-native";
+import { Platform, Pressable, StatusBar, StyleSheet, Text, Vibration, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
 import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
-import { File } from "expo-file-system";
 import { useKeepAwake } from "expo-keep-awake";
+import { borrar } from "./src/borrarArchivo";
 import { diferencia, huella } from "./src/huella";
 import {
   APP_TOKEN,
@@ -20,22 +20,13 @@ const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const fmt = (n: number) => (Number.isFinite(n) ? n.toFixed(2) : "—");
 const mensaje = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 80);
 
-function borrar(uri?: string) {
-  if (!uri) return;
-  try {
-    new File(uri).delete();
-  } catch {
-    // si no se pudo borrar, no pasa nada
-  }
-}
-
 // Redimensiona una foto y la devuelve en base64 (JPEG).
 async function reducir(uri: string, ancho: number, alto: number | undefined, calidad: number) {
   const ctx = ImageManipulator.manipulate(uri);
   ctx.resize(alto ? { width: ancho, height: alto } : { width: ancho, height: null });
   const img = await ctx.renderAsync();
   const r = await img.saveAsync({ format: SaveFormat.JPEG, compress: calidad, base64: true });
-  borrar(r.uri);
+  void borrar(r.uri);
   return r.base64 ?? "";
 }
 
@@ -95,7 +86,12 @@ export default function App() {
         try {
           let foto;
           try {
-            foto = await camara.current?.takePictureAsync({ quality: 0.6, shutterSound: false });
+            foto = await camara.current?.takePictureAsync({
+              quality: 0.6,
+              shutterSound: false,
+              // En web la captura sale como data URL; pedir JPEG y reducirla ahorra memoria.
+              ...(Platform.OS === "web" ? { imageType: "jpg" as const, scale: 0.5 } : {}),
+            });
           } catch (e) {
             throw new Error(`cámara: ${mensaje(e)}`);
           }
@@ -149,7 +145,7 @@ export default function App() {
           setEstado(`Error: ${mensaje(e)}`);
           await dormir(1000);
         } finally {
-          borrar(fotoUri);
+          await borrar(fotoUri);
         }
         await dormir(PAUSA_MS);
       }
