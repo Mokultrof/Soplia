@@ -1,5 +1,15 @@
 {
   "cli": {
+    "version": ">= 12.0.0"
+  },
+  "build": {
+    "development": {
+      "developmentClient": true,
+      "distribution": "internal"
+    },
+    "preview": {
+      "distribution": "internal",
+      "environment": "preview",
     "version": ">= 16.0.0",
     "appVersionSource": "remote"
   },
@@ -11,6 +21,7 @@
         "buildType": "apk"
       }
     },
+    "production": {}
     "production": {
       "environment": "production",
       "autoIncrement": true

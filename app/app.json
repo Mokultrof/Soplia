@@ -30,15 +30,18 @@
       },
       "predictiveBackGestureEnabled": false,
       "package": "com.soplia.app",
-      "versionCode": 1
+      "permissions": [
+        "android.permission.CAMERA"
+      ]
     },
     "web": {
-      "favicon": "./assets/favicon.png",
-      "output": "single",
-      "bundler": "metro"
+      "favicon": "./assets/favicon.png"
     },
-    "experiments": {
-      "baseUrl": "/Soplia"
-    }
+    "extra": {
+      "eas": {
+        "projectId": "7c4ac9a1-f601-406d-9780-124c692c835d"
+      }
+    },
+    "owner": "mokultrof"
   }
 }
