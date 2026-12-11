@@ -11,6 +11,8 @@ interface Env {
   PROVEEDOR?: "gemini" | "claude";
 
   GEMINI_API_KEY?: string; // secreto: npx wrangler secret put GEMINI_API_KEY
+  GEMINI_API_KEY_2?: string; // respaldo opcional: npx wrangler secret put GEMINI_API_KEY_2
+  GEMINI_API_KEY_3?: string; // respaldo opcional: npx wrangler secret put GEMINI_API_KEY_3
   GEMINI_MODEL?: string;
   GEMINI_THINKING?: "MINIMAL" | "LOW" | "MEDIUM" | "HIGH";
 
@@ -44,7 +46,11 @@ const ESQUEMA = {
 };
 
 class ErrorIA extends Error {
-  constructor(public status: number, message: string) {
+  constructor(
+    public status: number,
+    message: string,
+    public retryStatus?: number,
+  ) {
     super(message);
   }
 }
@@ -66,38 +72,29 @@ function leerJSON(texto: string): Resultado {
 }
 
 // ---------- Gemini (gratis) ----------
-async function conGemini(imagen: string, env: Env): Promise<Resultado> {
-  if (!env.GEMINI_API_KEY) throw new ErrorIA(500, "Falta GEMINI_API_KEY en el servidor");
-  const modelo = env.GEMINI_MODEL ?? "gemini-3.5-flash-lite";
-  const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent?key=${env.GEMINI_API_KEY}`;
+async function intentarGemini(payload: string, modelo: string, apiKey: string): Promise<Resultado> {
+  const url = `https://generativelanguage.googleapis.com/v1beta/models/${modelo}:generateContent?key=${apiKey}`;
 
   const r = await fetch(url, {
     method: "POST",
     headers: { "content-type": "application/json" },
-    body: JSON.stringify({
-      systemInstruction: { parts: [{ text: INSTRUCCIONES }] },
-      contents: [
-        {
-          role: "user",
-          parts: [
-            { inlineData: { mimeType: "image/jpeg", data: imagen } },
-            { text: "¿Cuál es la respuesta correcta?" },
-          ],
-        },
-      ],
-      generationConfig: {
-        responseMimeType: "application/json",
-        responseJsonSchema: ESQUEMA,
-        thinkingConfig: { thinkingLevel: env.GEMINI_THINKING ?? "LOW" },
-      },
-    }),
+    body: payload,
   });
 
-  if (r.status === 429) throw new ErrorIA(429, "Se acabó el límite gratuito de Gemini por ahora");
+  if (r.status === 429) throw new ErrorIA(429, "Se acabó el límite gratuito de Gemini por ahora", 429);
+  if (r.status === 401) {
+    console.log("Gemini 401", await r.text());
+    // Clave no válida o borrada: se prueba la siguiente clave de respaldo
+    throw new ErrorIA(500, "Clave de Gemini no válida o borrada. Actualiza GEMINI_API_KEY", 401);
+  }
   if (r.status === 400 || r.status === 403) {
     const detalle = await r.text();
     console.log("Gemini", r.status, detalle);
-    throw new ErrorIA(500, `Gemini rechazó la petición (${r.status}). Revisa la clave o el modelo`);
+    throw new ErrorIA(
+      500,
+      `Gemini rechazó la petición (${r.status}). Revisa la clave o el modelo`,
+      r.status === 403 ? 403 : undefined,
+    );
   }
   if (!r.ok) throw new ErrorIA(502, `Error de Gemini (${r.status})`);
 
@@ -111,6 +108,44 @@ async function conGemini(imagen: string, env: Env): Promise<Resultado> {
     return { pregunta: "", respuesta: "", aviso: `Gemini no respondió (${cand?.finishReason ?? "sin motivo"})` };
   }
   return leerJSON(texto);
+}
+
+async function conGemini(imagen: string, env: Env): Promise<Resultado> {
+  const claves = [env.GEMINI_API_KEY, env.GEMINI_API_KEY_2, env.GEMINI_API_KEY_3]
+    .map((k) => k?.trim())
+    .filter((k): k is string => Boolean(k));
+  if (claves.length === 0) throw new ErrorIA(500, "Falta GEMINI_API_KEY en el servidor");
+
+  const modelo = env.GEMINI_MODEL ?? "gemini-3.5-flash-lite";
+  const payload = JSON.stringify({
+    systemInstruction: { parts: [{ text: INSTRUCCIONES }] },
+    contents: [
+      {
+        role: "user",
+        parts: [
+          { inlineData: { mimeType: "image/jpeg", data: imagen } },
+          { text: "¿Cuál es la respuesta correcta?" },
+        ],
+      },
+    ],
+    generationConfig: {
+      responseMimeType: "application/json",
+      responseJsonSchema: ESQUEMA,
+      thinkingConfig: { thinkingLevel: env.GEMINI_THINKING ?? "LOW" },
+    },
+  });
+
+  for (let i = 0; i < claves.length; i++) {
+    try {
+      return await intentarGemini(payload, modelo, claves[i]);
+    } catch (e) {
+      const puedeReintentar = e instanceof ErrorIA && e.retryStatus !== undefined;
+      if (!puedeReintentar || i === claves.length - 1) throw e;
+      console.log(`Gemini clave #${i + 1} falló (${e.retryStatus}), usando respaldo`);
+    }
+  }
+
+  throw new ErrorIA(429, "Se acabó el límite gratuito de Gemini por ahora");
 }
 
 // ---------- Claude (de pago) ----------

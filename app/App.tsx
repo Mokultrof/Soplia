@@ -7,6 +7,7 @@ import { useKeepAwake } from "expo-keep-awake";
 import { diferencia, huella } from "./src/huella";
 import {
   APP_TOKEN,
+  MIN_ENTRE_CONSULTAS_MS,
   MOSTRAR_DIAGNOSTICO,
   PAUSA_MS,
   REPETIR_MS,
@@ -83,6 +84,8 @@ export default function App() {
   const ultimoEnvio = useRef(0);
   const ultimaClave = useRef("");
   const forzar = useRef(false);
+  const ultimoOk = useRef(false); // la última consulta obtuvo respuesta para lo que se está viendo
+  const consultas = useRef(0); // consultas hechas en esta sesión
 
   useEffect(() => {
     if (!lista || !activo) return;
@@ -110,20 +113,28 @@ export default function App() {
           const dCambio = diferencia(h, ultimaEnviada.current);
           anterior = h;
 
+          const desdeUltimo = Date.now() - ultimoEnvio.current;
           const quieta = dQuieto < UMBRAL_QUIETO;
           const nueva = dCambio > UMBRAL_NUEVA;
-          const toca = Date.now() - ultimoEnvio.current > REPETIR_MS;
-          if (MOSTRAR_DIAGNOSTICO) setDiag(`quieto ${fmt(dQuieto)} · cambio ${fmt(dCambio)}`);
+          // Solo se repite solo si la consulta anterior falló o no encontró pregunta.
+          const reintentar = !ultimoOk.current && desdeUltimo > REPETIR_MS;
+          // Nunca más rápido que el límite por minuto de Gemini (tocar la pantalla lo salta).
+          const permitido = desdeUltimo > MIN_ENTRE_CONSULTAS_MS;
+          if (MOSTRAR_DIAGNOSTICO) {
+            setDiag(`quieto ${fmt(dQuieto)} · cambio ${fmt(dCambio)} · consultas ${consultas.current}`);
+          }
 
-          if (forzar.current || (quieta && (nueva || toca))) {
+          if (forzar.current || (quieta && permitido && (nueva || reintentar))) {
             forzar.current = false;
             ultimaEnviada.current = h;
             ultimoEnvio.current = Date.now();
+            consultas.current += 1;
             setEstado("Analizando…");
             const inicio = Date.now();
             const r = await preguntarALaIA(await reducir(fotoUri, 1280, undefined, 0.7));
             if (!vivo) break;
             ultimoEnvio.current = Date.now();
+            ultimoOk.current = !r.error && !!r.respuesta;
 
             if (r.error) {
               setEstado(r.error);

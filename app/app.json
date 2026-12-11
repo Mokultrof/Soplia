@@ -26,10 +26,19 @@
         "monochromeImage": "./assets/android-icon-monochrome.png"
       },
       "predictiveBackGestureEnabled": false,
-      "package": "com.soplia.app"
+      "package": "com.soplia.app",
+      "permissions": [
+        "android.permission.CAMERA"
+      ]
     },
     "web": {
       "favicon": "./assets/favicon.png"
-    }
+    },
+    "extra": {
+      "eas": {
+        "projectId": "7c4ac9a1-f601-406d-9780-124c692c835d"
+      }
+    },
+    "owner": "mokultrof"
   }
 }
