@@ -10,11 +10,22 @@
     "preview": {
       "distribution": "internal",
       "environment": "preview",
+    "version": ">= 16.0.0",
+    "appVersionSource": "remote"
+  },
+  "build": {
+    "preview": {
+      "environment": "preview",
+      "distribution": "internal",
       "android": {
         "buildType": "apk"
       }
     },
     "production": {}
+    "production": {
+      "environment": "production",
+      "autoIncrement": true
+    }
   },
   "submit": {
     "production": {}

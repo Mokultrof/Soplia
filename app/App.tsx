@@ -1,9 +1,9 @@
 import { useEffect, useRef, useState } from "react";
-import { Pressable, StatusBar, StyleSheet, Text, Vibration, View } from "react-native";
+import { Platform, Pressable, StatusBar, StyleSheet, Text, Vibration, View } from "react-native";
 import { CameraView, useCameraPermissions } from "expo-camera";
-import { ImageManipulator, SaveFormat } from "expo-image-manipulator";
-import { File } from "expo-file-system";
+import { ImageManipulator, SaveFormat, type ImageManipulatorContext } from "expo-image-manipulator";
 import { useKeepAwake } from "expo-keep-awake";
+import { borrar } from "./src/borrarArchivo";
 import { diferencia, huella } from "./src/huella";
 import {
   APP_TOKEN,
@@ -19,32 +19,48 @@ import {
 
 const dormir = (ms: number) => new Promise((r) => setTimeout(r, ms));
 const fmt = (n: number) => (Number.isFinite(n) ? n.toFixed(2) : "—");
-const mensaje = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 80);
+const mensaje = (e: unknown) => (e instanceof Error ? e.message : String(e)).slice(0, 140);
 
-function borrar(uri?: string) {
-  if (!uri) return;
+// Aplica las transformaciones pendientes y devuelve la imagen en base64 (JPEG).
+async function guardar(ctx: ImageManipulatorContext, calidad: number) {
+  const img = await ctx.renderAsync();
   try {
-    new File(uri).delete();
-  } catch {
-    // si no se pudo borrar, no pasa nada
+    const r = await img.saveAsync({ format: SaveFormat.JPEG, compress: calidad, base64: true });
+    void borrar(r.uri);
+    return r.base64 ?? "";
+  } finally {
+    // En web cada imagen es un canvas + un blob URL; liberarlos evita que la memoria crezca.
+    if (Platform.OS === "web") {
+      img.release();
+      ctx.release();
+    }
   }
 }
 
-// Redimensiona una foto y la devuelve en base64 (JPEG).
-async function reducir(uri: string, ancho: number, alto: number | undefined, calidad: number) {
+// Miniatura cuadrada para comparar fotos: siempre mide lo mismo.
+function miniatura(uri: string, lado: number) {
   const ctx = ImageManipulator.manipulate(uri);
-  ctx.resize(alto ? { width: ancho, height: alto } : { width: ancho, height: null });
-  const img = await ctx.renderAsync();
-  const r = await img.saveAsync({ format: SaveFormat.JPEG, compress: calidad, base64: true });
-  borrar(r.uri);
-  return r.base64 ?? "";
+  ctx.resize({ width: lado, height: lado });
+  return guardar(ctx, 0.8);
+}
+
+// Foto para la IA: limita el ancho manteniendo la proporción.
+// El límite se aplica al decodificar en vez de con resize(), porque en web
+// `resize({ height: null })` se interpreta como 0 y rompe el canvas.
+function fotoParaIA(uri: string, ancho: number) {
+  return guardar(ImageManipulator.manipulate(uri, { maxWidth: ancho }), 0.7);
 }
 
 type Resultado = { numero?: string; pregunta?: string; respuesta?: string; ms?: number; error?: string; aviso?: string };
 
 async function preguntarALaIA(imagen: string): Promise<Resultado> {
   if (!SERVIDOR_URL || !APP_TOKEN) {
-    return { error: "Falta configurar app/.env (SERVIDOR_URL y APP_TOKEN)" };
+    return {
+      error:
+        Platform.OS === "web"
+          ? "Falta configurar el servidor (secrets del repositorio)"
+          : "Falta configurar app/.env (SERVIDOR_URL y APP_TOKEN)",
+    };
   }
   const control = new AbortController();
   const t = setTimeout(() => control.abort(), 30_000);
@@ -98,7 +114,12 @@ export default function App() {
         try {
           let foto;
           try {
-            foto = await camara.current?.takePictureAsync({ quality: 0.6, shutterSound: false });
+            foto = await camara.current?.takePictureAsync({
+              quality: 0.6,
+              shutterSound: false,
+              // En web la captura sale como data URL; pedir JPEG y reducirla ahorra memoria.
+              ...(Platform.OS === "web" ? { imageType: "jpg" as const, scale: 0.5 } : {}),
+            });
           } catch (e) {
             throw new Error(`cámara: ${mensaje(e)}`);
           }
@@ -108,7 +129,7 @@ export default function App() {
             continue;
           }
 
-          const h = huella(await reducir(fotoUri, TAMANO_HUELLA, TAMANO_HUELLA, 0.8));
+          const h = huella(await miniatura(fotoUri, TAMANO_HUELLA));
           const dQuieto = diferencia(h, anterior);
           const dCambio = diferencia(h, ultimaEnviada.current);
           anterior = h;
@@ -131,7 +152,7 @@ export default function App() {
             consultas.current += 1;
             setEstado("Analizando…");
             const inicio = Date.now();
-            const r = await preguntarALaIA(await reducir(fotoUri, 1280, undefined, 0.7));
+            const r = await preguntarALaIA(await fotoParaIA(fotoUri, 1280));
             if (!vivo) break;
             ultimoEnvio.current = Date.now();
             ultimoOk.current = !r.error && !!r.respuesta;
@@ -160,7 +181,7 @@ export default function App() {
           setEstado(`Error: ${mensaje(e)}`);
           await dormir(1000);
         } finally {
-          borrar(fotoUri);
+          await borrar(fotoUri);
         }
         await dormir(PAUSA_MS);
       }

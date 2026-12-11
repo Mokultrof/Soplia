@@ -9,14 +9,17 @@
           "cameraPermission": "Soplia usa la cámara para leer las preguntas.",
           "recordAudioAndroid": false
         }
-      ]
+      ],
+      "expo-status-bar"
     ],
     "version": "1.0.0",
     "orientation": "portrait",
     "icon": "./assets/icon.png",
     "userInterfaceStyle": "light",
     "ios": {
-      "supportsTablet": true
+      "supportsTablet": true,
+      "bundleIdentifier": "com.soplia.app",
+      "buildNumber": "1"
     },
     "android": {
       "adaptiveIcon": {

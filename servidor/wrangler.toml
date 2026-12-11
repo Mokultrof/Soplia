@@ -7,6 +7,9 @@ compatibility_flags = ["nodejs_compat"]
 # Qué IA usar: "gemini" (gratis, con límite diario) o "claude" (de pago)
 PROVEEDOR = "gemini"
 
+# Orígenes web autorizados (CORS). La app nativa no manda Origin y no se ve afectada.
+ORIGENES_PERMITIDOS = "https://mokultrof.github.io,http://localhost:8081,http://localhost:19006"
+
 # --- Gemini ---
 # gemini-3.5-flash-lite = el más rápido y con más uso gratis
 # gemini-3.8-flash      = más inteligente, pero el plan gratis permite muy pocas preguntas al día

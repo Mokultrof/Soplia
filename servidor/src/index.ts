@@ -9,6 +9,7 @@ import Anthropic from "@anthropic-ai/sdk";
 interface Env {
   APP_TOKEN: string; // secreto: npx wrangler secret put APP_TOKEN
   PROVEEDOR?: "gemini" | "claude";
+  ORIGENES_PERMITIDOS?: string; // lista separada por comas (la web de GitHub Pages y localhost)
 
   GEMINI_API_KEY?: string; // secreto: npx wrangler secret put GEMINI_API_KEY
   GEMINI_API_KEY_2?: string; // respaldo opcional: npx wrangler secret put GEMINI_API_KEY_2
@@ -55,11 +56,38 @@ class ErrorIA extends Error {
   }
 }
 
-function json(data: unknown, status = 200): Response {
-  return new Response(JSON.stringify(data), {
-    status,
-    headers: { "content-type": "application/json; charset=utf-8" },
-  });
+const ORIGENES_POR_DEFECTO = [
+  "https://mokultrof.github.io",
+  "http://localhost:8081",
+  "http://localhost:19006",
+];
+
+function origenesPermitidos(env: Env): string[] {
+  return (env.ORIGENES_PERMITIDOS ?? ORIGENES_POR_DEFECTO.join(","))
+    .split(",")
+    .map((origen) => origen.trim())
+    .filter(Boolean);
+}
+
+// La app nativa no manda Origin, así que sigue funcionando sin CORS.
+// La web solo recibe permiso si viene de un origen de la lista.
+function cabecerasCors(req: Request, env: Env): Headers {
+  const headers = new Headers();
+  const origen = req.headers.get("origin");
+  if (origen && origenesPermitidos(env).includes(origen)) {
+    headers.set("Access-Control-Allow-Origin", origen);
+    headers.set("Vary", "Origin");
+    headers.set("Access-Control-Allow-Methods", "POST, OPTIONS");
+    headers.set("Access-Control-Allow-Headers", "content-type, x-app-token");
+    headers.set("Access-Control-Max-Age", "86400");
+  }
+  return headers;
+}
+
+function json(data: unknown, status = 200, cors?: Headers): Response {
+  const headers = new Headers(cors);
+  headers.set("content-type", "application/json; charset=utf-8");
+  return new Response(JSON.stringify(data), { status, headers });
 }
 
 function leerJSON(texto: string): Resultado {
@@ -192,30 +220,46 @@ async function conClaude(imagen: string, env: Env): Promise<Resultado> {
 
 export default {
   async fetch(req: Request, env: Env): Promise<Response> {
-    if (req.method !== "POST") return json({ error: "Usa POST" }, 405);
+    const cors = cabecerasCors(req, env);
+    const origen = req.headers.get("origin");
+
+    // Preflight de CORS: el navegador lo manda antes del POST por el header x-app-token.
+    if (req.method === "OPTIONS") {
+      if (origen && !cors.has("Access-Control-Allow-Origin")) {
+        return new Response(null, { status: 403 });
+      }
+      return new Response(null, { status: 204, headers: cors });
+    }
+
+    // Un origen no permitido se rechaza; las apps nativas no mandan Origin.
+    if (origen && !cors.has("Access-Control-Allow-Origin")) {
+      return json({ error: "Origen no permitido" }, 403);
+    }
+
+    if (req.method !== "POST") return json({ error: "Usa POST" }, 405, cors);
     if (!env.APP_TOKEN || req.headers.get("x-app-token") !== env.APP_TOKEN) {
-      return json({ error: "No autorizado" }, 401);
+      return json({ error: "No autorizado" }, 401, cors);
     }
 
     let body: { imagen?: string };
     try {
       body = await req.json();
     } catch {
-      return json({ error: "JSON inválido" }, 400);
+      return json({ error: "JSON inválido" }, 400, cors);
     }
     if (!body.imagen || body.imagen.length > 6_000_000) {
-      return json({ error: "Falta la imagen o es demasiado grande" }, 400);
+      return json({ error: "Falta la imagen o es demasiado grande" }, 400, cors);
     }
 
     const proveedor = env.PROVEEDOR ?? "gemini";
     const inicio = Date.now();
     try {
       const r = proveedor === "claude" ? await conClaude(body.imagen, env) : await conGemini(body.imagen, env);
-      return json({ ...r, proveedor, ms: Date.now() - inicio });
+      return json({ ...r, proveedor, ms: Date.now() - inicio }, 200, cors);
     } catch (e) {
-      if (e instanceof ErrorIA) return json({ error: e.message }, e.status);
+      if (e instanceof ErrorIA) return json({ error: e.message }, e.status, cors);
       console.log("Error", e);
-      return json({ error: "Error interno del servidor" }, 500);
+      return json({ error: "Error interno del servidor" }, 500, cors);
     }
   },
 };
